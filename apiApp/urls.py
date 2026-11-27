@@ -77,4 +77,9 @@ urlpatterns = [
     path("coupons/validate/", views.validate_coupon, name="validate_coupon"),
     path("delivery-charges/", views.get_delivery_charges, name="get_delivery_charges"),
 
+    path("admin/orders/<int:pk>/courier/", views.AdminOrderCourierUpdateView.as_view(), name="admin-order-courier",),
+    path("staff/orders/<int:pk>/comments/", views.StaffOrderCommentsView.as_view(), name="staff-order-comments",),
+    path("staff/order-comments/<int:pk>/", views.AdminOrderCommentDetailView.as_view(), name="admin-order-comment-detail",),
+    
+
 ]

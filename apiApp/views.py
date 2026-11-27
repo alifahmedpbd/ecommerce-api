@@ -1,16 +1,17 @@
 
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from django.contrib.auth import get_user_model
 from django.shortcuts import render
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
-from .models import Cart, CartItem, Category, Order, OrderItem, Product, Review, Wishlist, DeliveryCharge, Coupon
+from .models import Cart, CartItem, Category, Order, OrderComment, OrderItem, Product, Review, Wishlist, DeliveryCharge, Coupon
 from .serializers import (
     AdminCategorySerializer,
     AdminProductSerializer,
     CartItemSerializer,
     CartSerializer,
+    OrderCommentSerializer,
     OrderSerializer,
     ProductListSerializer,
     ProductDetailSerializer,
@@ -224,7 +225,7 @@ def product_search(request):
 
 
 
-@api_view(['POST'])
+@api_view(["POST"])
 def create_checkout_session(request):
     cart_code = request.data.get("cart_code")
     email = request.data.get("email")
@@ -234,14 +235,10 @@ def create_checkout_session(request):
     payment_method = request.data.get("payment_method")
 
     delivery_area = request.data.get("delivery_area")
-    coupon_code = request.data.get("coupon_code", "").strip().upper()
+    coupon_code = (request.data.get("coupon_code") or "").strip().upper()
 
-    # Validate required fields
     if not all([cart_code, email, name, phone, address, payment_method, delivery_area]):
-        return Response(
-            {"error": "Please provide all checkout details."},
-            status=400
-        )
+        return Response({"error": "Please provide all checkout details."}, status=400)
 
     if payment_method not in ["cod", "stripe"]:
         return Response({"error": "Invalid payment method."}, status=400)
@@ -250,39 +247,30 @@ def create_checkout_session(request):
         return Response({"error": "Invalid delivery area."}, status=400)
 
     if len(address) > 500:
-        return Response(
-            {"error": "Address must be 500 characters or less."},
-            status=400
-        )
+        return Response({"error": "Address must be 500 characters or less."}, status=400)
 
-    # Get cart
     cart = get_object_or_404(Cart, cart_code=cart_code)
     cartitems = cart.cartitems.select_related("product").all()
 
     if not cartitems.exists():
         return Response({"error": "Your cart is empty."}, status=400)
 
-    # Calculate subtotal
     subtotal = sum(
         (item.product.price * item.quantity for item in cartitems),
         Decimal("0.00")
     )
 
-    # Get delivery charge
     delivery = DeliveryCharge.objects.filter(area=delivery_area).first()
 
     if not delivery:
-        return Response(
-            {"error": "Delivery charge is not configured."},
-            status=400
-        )
+        return Response({"error": "Delivery charge is not configured."}, status=400)
 
     delivery_charge = delivery.charge
 
-    # Coupon validation
     coupon = None
     discount_amount = Decimal("0.00")
 
+    # Coupon validation
     if coupon_code:
         coupon = Coupon.objects.filter(code__iexact=coupon_code).first()
 
@@ -304,12 +292,15 @@ def create_checkout_session(request):
             return Response({"error": "Coupon usage limit reached."}, status=400)
 
         if subtotal < coupon.minimum_order_amount:
-            return Response(
-                {
-                    "error": f"Minimum order amount is ৳{coupon.minimum_order_amount}."
-                },
-                status=400
-            )
+            return Response({
+                "error": f"Minimum order amount is ৳{coupon.minimum_order_amount}."
+            }, status=400)
+
+        # One-time per customer check
+        if coupon_already_used(coupon, email):
+            return Response({
+                "error": "You have already used this coupon."
+            }, status=400)
 
         if coupon.discount_type == "percentage":
             discount_amount = (
@@ -319,20 +310,17 @@ def create_checkout_session(request):
         elif coupon.discount_type == "fixed":
             discount_amount = coupon.discount_value
 
-        # Apply maximum discount limit
+        # Maximum discount applies only when configured
         if coupon.max_discount is not None:
             discount_amount = min(discount_amount, coupon.max_discount)
 
-        # Discount cannot exceed subtotal
         discount_amount = min(discount_amount, subtotal)
 
-    # Final amount
     total_amount = subtotal - discount_amount + delivery_charge
 
-    # Cash on Delivery
+    # COD Order
     if payment_method == "cod":
         with transaction.atomic():
-
             order = Order.objects.create(
                 amount=total_amount,
                 subtotal=subtotal,
@@ -394,7 +382,6 @@ def create_checkout_session(request):
             for item in cartitems
         ]
 
-        # Add delivery charge to Stripe Checkout
         shipping_options = [
             {
                 "shipping_rate_data": {
@@ -408,28 +395,12 @@ def create_checkout_session(request):
             }
         ]
 
-        discounts = []
-
-        # Create Stripe coupon for the calculated discount
-        if coupon and discount_amount > 0:
-            stripe_coupon = stripe.Coupon.create(
-                amount_off=int(discount_amount * 100),
-                currency="bdt",
-                duration="once",
-                name=f"Coupon {coupon.code}"
-            )
-
-            discounts = [
-                {"coupon": stripe_coupon.id}
-            ]
-
-        checkout_session = stripe.checkout.Session.create(
-            line_items=line_items,
-            mode="payment",
-            customer_email=email,
-            shipping_options=shipping_options,
-            discounts=discounts if discounts else None,
-            metadata={
+        session_data = {
+            "line_items": line_items,
+            "mode": "payment",
+            "customer_email": email,
+            "shipping_options": shipping_options,
+            "metadata": {
                 "cart_code": cart_code,
                 "customer_name": name,
                 "customer_email": email,
@@ -441,12 +412,26 @@ def create_checkout_session(request):
                 "delivery_area": delivery_area,
                 "coupon_id": str(coupon.id) if coupon else "",
             },
-            success_url=(
+            "success_url": (
                 "http://localhost:5173/success"
                 "?session_id={CHECKOUT_SESSION_ID}"
             ),
-            cancel_url="http://localhost:5173/cancel",
-        )
+            "cancel_url": "http://localhost:5173/cancel",
+        }
+
+        if coupon and discount_amount > 0:
+            stripe_coupon = stripe.Coupon.create(
+                amount_off=int(discount_amount * 100),
+                currency="bdt",
+                duration="once",
+                name=f"Coupon {coupon.code}"
+            )
+
+            session_data["discounts"] = [
+                {"coupon": stripe_coupon.id}
+            ]
+
+        checkout_session = stripe.checkout.Session.create(**session_data)
 
         return Response({
             "message": "Stripe checkout session created.",
@@ -459,10 +444,19 @@ def create_checkout_session(request):
         })
 
     except Exception as e:
-        return Response(
-            {"error": str(e)},
-            status=400
-        )
+        return Response({"error": str(e)}, status=400)
+
+
+def coupon_already_used(coupon, email):
+    if not coupon.one_time_per_user:
+        return False
+
+    return Order.objects.filter(
+        coupon=coupon,
+        customer_email__iexact=email,
+        status__in=["pending", "processing", "shipped", "delivered"]
+    ).exists()
+
 
 def send_order_email(order, event):
     subjects = {
@@ -1810,26 +1804,25 @@ def track_order(request, tracking_id):
 @api_view(["POST"])
 @permission_classes([AllowAny])
 def validate_coupon(request):
-    code = request.data.get("code", "").strip().upper()
+    code = (request.data.get("code") or "").strip().upper()
     subtotal = request.data.get("subtotal")
+    email = (request.data.get("email") or "").strip()
 
-    if not code or subtotal is None:
-        return Response(
-            {"error": "Coupon code and subtotal are required."},
-            status=status.HTTP_400_BAD_REQUEST
-        )
+    if not code or subtotal is None or not email:
+        return Response({
+            "error": "Coupon code, subtotal and email are required."
+        }, status=400)
 
     try:
         subtotal = Decimal(str(subtotal))
+
         if not subtotal.is_finite() or subtotal < 0:
             raise InvalidOperation
-    except (InvalidOperation, ValueError, TypeError):
-        return Response(
-            {"error": "Invalid subtotal."},
-            status=status.HTTP_400_BAD_REQUEST
-        )
 
-    coupon = Coupon.objects.filter(code=code).first()
+    except (InvalidOperation, ValueError, TypeError):
+        return Response({"error": "Invalid subtotal."}, status=400)
+
+    coupon = Coupon.objects.filter(code__iexact=code).first()
 
     if not coupon:
         return Response({"error": "Invalid coupon code."}, status=400)
@@ -1851,6 +1844,11 @@ def validate_coupon(request):
     if subtotal < coupon.minimum_order_amount:
         return Response({
             "error": f"Minimum order amount is ৳{coupon.minimum_order_amount}."
+        }, status=400)
+
+    if coupon_already_used(coupon, email):
+        return Response({
+            "error": "You have already used this coupon."
         }, status=400)
 
     if coupon.discount_type == "percentage":
@@ -1889,3 +1887,130 @@ def get_delivery_charges(request):
     ]
 
     return Response(data)
+
+
+class AdminOrderCourierUpdateView(APIView):
+    permission_classes = [IsSuperAdmin]
+
+    def patch(self, request, pk):
+        order = get_object_or_404(Order, pk=pk)
+
+        courier = request.data.get("courier", "")
+        tracking_number = request.data.get(
+            "courier_tracking_number", ""
+        )
+
+        valid_couriers = [
+            "pathao",
+            "steadfast",
+            "redx",
+            "sundarban",
+            "ecourier",
+            "",
+        ]
+
+        if courier not in valid_couriers:
+            return Response(
+                {"error": "Invalid courier."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        order.courier = courier
+        order.courier_tracking_number = tracking_number
+        order.save(
+            update_fields=[
+                "courier",
+                "courier_tracking_number",
+            ]
+        )
+
+        return Response({
+            "message": "Courier information updated successfully.",
+            "courier": order.courier,
+            "courier_tracking_number": order.courier_tracking_number,
+        })
+
+
+class StaffOrderCommentsView(APIView):
+    permission_classes = [IsStaffOrSuperAdmin]
+
+    def get(self, request, pk):
+        if not request.user.is_superuser:
+            if not request.user.has_perm("apiApp.view_order"):
+                return Response(
+                    {"error": "Permission denied."},
+                    status=status.HTTP_403_FORBIDDEN
+                )
+
+        order = get_object_or_404(Order, pk=pk)
+
+        comments = order.comments.select_related(
+            "author"
+        ).order_by("-created_at")
+
+        serializer = OrderCommentSerializer(
+            comments,
+            many=True
+        )
+
+        return Response(serializer.data)
+
+    def post(self, request, pk):
+        if not request.user.is_superuser:
+            if not request.user.has_perm("apiApp.view_order"):
+                return Response(
+                    {"error": "Permission denied."},
+                    status=status.HTTP_403_FORBIDDEN
+                )
+
+        order = get_object_or_404(Order, pk=pk)
+
+        serializer = OrderCommentSerializer(data=request.data)
+
+        if serializer.is_valid():
+            serializer.save(
+                order=order,
+                author=request.user
+            )
+            return Response(
+                serializer.data,
+                status=status.HTTP_201_CREATED
+            )
+
+        return Response(
+            serializer.errors,
+            status=status.HTTP_400_BAD_REQUEST
+        )
+    
+
+class AdminOrderCommentDetailView(APIView):
+    permission_classes = [IsSuperAdmin]
+
+    def patch(self, request, pk):
+        comment = get_object_or_404(OrderComment, pk=pk)
+
+        serializer = OrderCommentSerializer(
+            comment,
+            data=request.data,
+            partial=True
+        )
+
+        if serializer.is_valid():
+            serializer.save()
+            return Response(serializer.data)
+
+        return Response(
+            serializer.errors,
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    def delete(self, request, pk):
+        comment = get_object_or_404(OrderComment, pk=pk)
+        comment.delete()
+
+        return Response(
+            {"message": "Comment deleted successfully."},
+            status=status.HTTP_200_OK
+        )
+
+    

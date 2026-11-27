@@ -1,7 +1,7 @@
 
 from rest_framework import serializers
 from django.contrib.auth import get_user_model
-from .models import Cart, CartItem, CustomUser, Order, OrderItem, Product, Category, Review, Wishlist
+from .models import Cart, CartItem, CustomUser, Order, OrderComment, OrderItem, Product, Category, Review, Wishlist
 
 User = get_user_model()
 
@@ -194,6 +194,8 @@ class OrderSerializer(serializers.ModelSerializer):
             'amount',
             'currency',
             'status',
+            "courier",
+            "courier_tracking_number",
             'created_at',
             'items',
         ]
@@ -248,3 +250,26 @@ class StaffManagementSerializer(serializers.ModelSerializer):
             return "staff"
 
         return "customer"
+
+
+class OrderCommentSerializer(serializers.ModelSerializer):
+    author_name = serializers.CharField(
+        source="author.username",
+        read_only=True
+    )
+
+    class Meta:
+        model = OrderComment
+        fields = [
+            "id",
+            "author_name",
+            "body",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "author_name",
+            "created_at",
+            "updated_at",
+        ]

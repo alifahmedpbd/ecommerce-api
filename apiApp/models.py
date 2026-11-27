@@ -189,6 +189,7 @@ class Coupon(models.Model):
 
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
+    one_time_per_user = models.BooleanField(default=False)
 
     def __str__(self):
         return self.code
@@ -266,7 +267,7 @@ class Order(models.Model):
     status = models.CharField(max_length=50, choices=STATUS_CHOICES, default="pending")
     created_at = models.DateTimeField(auto_now_add=True)
     tracking_id = models.CharField(max_length=30, unique=True, null=True, blank=True, editable=False)
-
+    
     def __str__(self):
         return f"Order {self.id} - {self.status}"
 
@@ -282,6 +283,26 @@ class Order(models.Model):
 
         super().save(*args, **kwargs)
 
+
+class OrderComment(models.Model):
+    order = models.ForeignKey(
+        Order,
+        on_delete=models.CASCADE,
+        related_name="comments"
+    )
+    author = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="order_comments"
+    )
+    body = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"Comment on Order #{self.order_id}"
+    
 
 class OrderItem(models.Model):
     order = models.ForeignKey(

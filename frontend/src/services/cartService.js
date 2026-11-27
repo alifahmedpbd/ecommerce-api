@@ -60,6 +60,23 @@ export const removeCartItem = async (itemId) => {
   return response.data;
 };
 
+// Get delivery charges
+export const getDeliveryCharges = async () => {
+  const response = await api.get("/delivery-charges/");
+  return response.data;
+};
+
+// Validate coupon
+export const validateCoupon = async ({ code, subtotal, email }) => {
+  const response = await api.post("/coupons/validate/", {
+    code,
+    subtotal,
+    email,
+  });
+
+  return response.data;
+};
+
 // Checkout - COD and Stripe
 export const checkoutCart = async ({
   name,
@@ -67,6 +84,8 @@ export const checkoutCart = async ({
   phone,
   address,
   payment_method = "cod",
+  delivery_area = "dhaka",
+  coupon_code = "",
 }) => {
   const response = await api.post("/checkout/", {
     cart_code: getCartCode(),
@@ -75,6 +94,8 @@ export const checkoutCart = async ({
     phone,
     address,
     payment_method,
+    delivery_area,
+    coupon_code,
   });
 
   notifyCartUpdated();
