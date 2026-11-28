@@ -1,9 +1,24 @@
 
 from rest_framework import serializers
 from django.contrib.auth import get_user_model
-from .models import Cart, CartItem, CustomUser, Order, OrderComment, OrderItem, Product, Category, Review, Wishlist
+from django.db.models import Sum
+
+from .models import (
+    Cart,
+    CartItem,
+    CustomUser,
+    Order,
+    OrderComment,
+    OrderItem,
+    Product,
+    Category,
+    ReturnRequest,
+    Review,
+    Wishlist,
+)
 
 User = get_user_model()
+
 
 # Product List Serializer
 class ProductListSerializer(serializers.ModelSerializer):
@@ -35,7 +50,6 @@ class ProductDetailSerializer(serializers.ModelSerializer):
 
 # Category List Serializer
 class CategoryListSerializer(serializers.ModelSerializer):
-
     class Meta:
         model = Category
         fields = ["id", "name", "image", "slug"]
@@ -43,7 +57,6 @@ class CategoryListSerializer(serializers.ModelSerializer):
 
 # Category Detail Serializer
 class CategoryDetailSerializer(serializers.ModelSerializer):
-
     products = ProductListSerializer(many=True, read_only=True)
 
     class Meta:
@@ -53,7 +66,6 @@ class CategoryDetailSerializer(serializers.ModelSerializer):
 
 # Cart Item Serializer
 class CartItemSerializer(serializers.ModelSerializer):
-
     product = ProductListSerializer(read_only=True)
     sub_total = serializers.SerializerMethodField()
 
@@ -62,13 +74,11 @@ class CartItemSerializer(serializers.ModelSerializer):
         fields = ["id", "product", "quantity", "sub_total"]
 
     def get_sub_total(self, cartitem):
-        total = cartitem.product.price * cartitem.quantity
-        return total
+        return cartitem.product.price * cartitem.quantity
 
 
 # Cart Serializer
 class CartSerializer(serializers.ModelSerializer):
-
     cartitems = CartItemSerializer(many=True, read_only=True)
     cart_total = serializers.SerializerMethodField()
 
@@ -77,19 +87,14 @@ class CartSerializer(serializers.ModelSerializer):
         fields = ["id", "cart_code", "cartitems", "cart_total"]
 
     def get_cart_total(self, cart):
-        items = cart.cartitems.all()
-
-        total = sum(
+        return sum(
             item.quantity * item.product.price
-            for item in items
+            for item in cart.cartitems.all()
         )
-
-        return total
 
 
 # Cart Stats Serializer
 class CartStatSerializer(serializers.ModelSerializer):
-
     total_quantity = serializers.SerializerMethodField()
 
     class Meta:
@@ -97,15 +102,13 @@ class CartStatSerializer(serializers.ModelSerializer):
         fields = ["id", "cart_code", "total_quantity"]
 
     def get_total_quantity(self, cart):
-        items = cart.cartitems.all()
-
-        total = sum(
+        return sum(
             item.quantity
-            for item in items
+            for item in cart.cartitems.all()
         )
 
-        return total
 
+# User Serializer
 class UserSerializer(serializers.ModelSerializer):
     role = serializers.SerializerMethodField()
 
@@ -136,8 +139,9 @@ class UserSerializer(serializers.ModelSerializer):
             return 'staff'
 
         return 'customer'
-        
 
+
+# Review Serializer
 class ReviewSerializer(serializers.ModelSerializer):
     user = UserSerializer(read_only=True)
 
@@ -146,29 +150,37 @@ class ReviewSerializer(serializers.ModelSerializer):
         fields = ["id", "user", "rating", "review", "created", "updated"]
 
 
+# Wishlist Serializer
 class WishlistSerializer(serializers.ModelSerializer):
     user = UserSerializer(read_only=True)
     product = ProductListSerializer(read_only=True)
+
     class Meta:
         model = Wishlist
-        fields = ["id", "user", "product", "created_at",]
+        fields = ["id", "user", "product", "created_at"]
 
 
-
-
+# Register Serializer
 class RegisterSerializer(serializers.ModelSerializer):
     password = serializers.CharField(write_only=True)
 
     class Meta:
         model = User
-        fields = ['id', 'username', 'email', 'password', 'first_name', 'last_name']
+        fields = [
+            'id',
+            'username',
+            'email',
+            'password',
+            'first_name',
+            'last_name'
+        ]
 
     def create(self, validated_data):
         user = User.objects.create_user(**validated_data)
         return user
-    
 
 
+# Order Item Serializer
 class OrderItemSerializer(serializers.ModelSerializer):
     product = ProductListSerializer(read_only=True)
 
@@ -177,6 +189,7 @@ class OrderItemSerializer(serializers.ModelSerializer):
         fields = ['id', 'product', 'quantity']
 
 
+# Order Serializer
 class OrderSerializer(serializers.ModelSerializer):
     items = OrderItemSerializer(many=True, read_only=True)
 
@@ -194,12 +207,128 @@ class OrderSerializer(serializers.ModelSerializer):
             'amount',
             'currency',
             'status',
-            "courier",
-            "courier_tracking_number",
+            'courier',
+            'courier_tracking_number',
             'created_at',
             'items',
         ]
 
+
+# Return Request Serializer
+class ReturnRequestSerializer(serializers.ModelSerializer):
+    product = ProductListSerializer(
+        source="order_item.product",
+        read_only=True
+    )
+
+    order_id = serializers.IntegerField(
+        source="order.id",
+        read_only=True
+    )
+
+    customer_name = serializers.CharField(
+        source="order.customer_name",
+        read_only=True
+    )
+
+    customer_email = serializers.CharField(
+        source="order.customer_email",
+        read_only=True
+    )
+
+    class Meta:
+        model = ReturnRequest
+        fields = [
+            "id",
+            "order_id",
+            "order_item",
+            "product",
+            "customer_name",
+            "customer_email",
+            "request_type",
+            "quantity",
+            "reason",
+            "product_image",
+            "status",
+            "return_courier",
+            "return_tracking_number",
+            "inspection_notes",
+            "inspected_by",
+            "inspected_at",
+            "rejection_reason",
+            "refund_amount",
+            "refund_method",
+            "refund_reference",
+            "replacement_product",
+            "replacement_courier",
+            "replacement_tracking_number",
+            "processed_by",
+            "created_at",
+            "updated_at",
+            "completed_at",
+        ]
+
+        read_only_fields = [
+            "id",
+            "status",
+            "return_courier",
+            "return_tracking_number",
+            "inspection_notes",
+            "inspected_by",
+            "inspected_at",
+            "rejection_reason",
+            "refund_amount",
+            "refund_method",
+            "refund_reference",
+            "replacement_product",
+            "replacement_courier",
+            "replacement_tracking_number",
+            "processed_by",
+            "created_at",
+            "updated_at",
+            "completed_at",
+        ]
+
+    def validate(self, attrs):
+        order_item = attrs["order_item"]
+        order = order_item.order
+        quantity = attrs["quantity"]
+
+        # Only delivered orders can be returned
+        if order.status != "delivered":
+            raise serializers.ValidationError(
+                "Return or exchange is only available for delivered orders."
+            )
+
+        # Validate quantity
+        if quantity < 1:
+            raise serializers.ValidationError(
+                "Quantity must be at least 1."
+            )
+
+        if quantity > order_item.quantity:
+            raise serializers.ValidationError(
+                "Requested quantity exceeds the ordered quantity."
+            )
+
+        # Check previously requested quantities
+        used_quantity = ReturnRequest.objects.filter(
+            order_item=order_item
+        ).exclude(
+            status__in=["rejected", "cancelled"]
+        ).aggregate(
+            total=Sum("quantity")
+        )["total"] or 0
+
+        if used_quantity + quantity > order_item.quantity:
+            raise serializers.ValidationError(
+                "Some or all of this product quantity has already been requested for return."
+            )
+
+        return attrs
+
+
+# Admin Product Serializer
 class AdminProductSerializer(serializers.ModelSerializer):
     class Meta:
         model = Product
@@ -216,6 +345,7 @@ class AdminProductSerializer(serializers.ModelSerializer):
         ]
 
 
+# Admin Category Serializer
 class AdminCategorySerializer(serializers.ModelSerializer):
     class Meta:
         model = Category
@@ -227,6 +357,7 @@ class AdminCategorySerializer(serializers.ModelSerializer):
         ]
 
 
+# Staff Management Serializer
 class StaffManagementSerializer(serializers.ModelSerializer):
     role = serializers.SerializerMethodField()
 
@@ -252,6 +383,7 @@ class StaffManagementSerializer(serializers.ModelSerializer):
         return "customer"
 
 
+# Order Comment Serializer
 class OrderCommentSerializer(serializers.ModelSerializer):
     author_name = serializers.CharField(
         source="author.username",
@@ -267,6 +399,7 @@ class OrderCommentSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
+
         read_only_fields = [
             "id",
             "author_name",

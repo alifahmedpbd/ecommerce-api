@@ -318,6 +318,150 @@ class OrderItem(models.Model):
 
 
 
+
+class ReturnRequest(models.Model):
+    RETURN_TYPES = [
+        ("refund", "Refund"),
+        ("exchange", "Exchange"),
+    ]
+
+    STATUS_CHOICES = [
+        ("requested", "Requested"),
+        ("return_shipped", "Return Shipped"),
+        ("received", "Received"),
+        ("inspecting", "Inspecting"),
+        ("rejected", "Rejected"),
+        ("approved", "Approved"),
+        ("processing", "Processing"),
+        ("completed", "Completed"),
+        ("cancelled", "Cancelled"),
+    ]
+
+    REFUND_METHOD_CHOICES = [
+        ("original_payment", "Original Payment Method"),
+        ("bank", "Bank Transfer"),
+        ("mobile_banking", "Mobile Banking"),
+        ("cash", "Cash"),
+    ]
+
+    order = models.ForeignKey(
+        Order,
+        on_delete=models.CASCADE,
+        related_name="return_requests"
+    )
+
+    order_item = models.ForeignKey(
+        OrderItem,
+        on_delete=models.PROTECT,
+        related_name="return_requests"
+    )
+
+    customer = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="return_requests"
+    )
+
+    request_type = models.CharField(
+        max_length=20,
+        choices=RETURN_TYPES
+    )
+
+    quantity = models.PositiveIntegerField(default=1)
+
+    reason = models.TextField()
+
+    product_image = models.ImageField(
+        upload_to="return_requests/",
+        null=True,
+        blank=True
+    )
+
+    status = models.CharField(
+        max_length=30,
+        choices=STATUS_CHOICES,
+        default="requested"
+    )
+
+    # Return parcel information
+    return_courier = models.CharField(max_length=50, blank=True, default="")
+    return_tracking_number = models.CharField(
+        max_length=100,
+        blank=True,
+        default=""
+    )
+
+    # Inspection information
+    inspection_notes = models.TextField(blank=True, default="")
+    inspected_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="inspected_returns"
+    )
+    inspected_at = models.DateTimeField(null=True, blank=True)
+
+    rejection_reason = models.TextField(blank=True, default="")
+
+    # Refund information
+    refund_amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True
+    )
+    refund_method = models.CharField(
+        max_length=30,
+        choices=REFUND_METHOD_CHOICES,
+        blank=True,
+        default=""
+    )
+    refund_reference = models.CharField(
+        max_length=255,
+        blank=True,
+        default=""
+    )
+
+    # Exchange information
+    replacement_product = models.ForeignKey(
+        Product,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="replacement_requests"
+    )
+    replacement_courier = models.CharField(
+        max_length=50,
+        blank=True,
+        default=""
+    )
+    replacement_tracking_number = models.CharField(
+        max_length=100,
+        blank=True,
+        default=""
+    )
+
+    processed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="processed_returns"
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    def __str__(self):
+        return f"Return #{self.id} - Order #{self.order_id}"
+
+
+
+
 class PendingRegistration(models.Model):
     username = models.CharField(max_length=150, unique=True)
     email = models.EmailField(unique=True)

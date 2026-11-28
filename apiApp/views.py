@@ -5,7 +5,7 @@ from django.shortcuts import render
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
-from .models import Cart, CartItem, Category, Order, OrderComment, OrderItem, Product, Review, Wishlist, DeliveryCharge, Coupon
+from .models import Cart, CartItem, Category, Order, OrderComment, OrderItem, Product, ReturnRequest, Review, Wishlist, DeliveryCharge, Coupon
 from .serializers import (
     AdminCategorySerializer,
     AdminProductSerializer,
@@ -17,6 +17,7 @@ from .serializers import (
     ProductDetailSerializer,
     CategoryListSerializer,
     CategoryDetailSerializer,
+    ReturnRequestSerializer,
     ReviewSerializer,
     StaffManagementSerializer,
     UserSerializer,
@@ -2013,4 +2014,636 @@ class AdminOrderCommentDetailView(APIView):
             status=status.HTTP_200_OK
         )
 
-    
+
+
+
+class CustomerReturnRequestView(APIView):
+    permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    def get(self, request):
+        # Customer can only see their own requests
+        requests = ReturnRequest.objects.filter(
+            customer=request.user
+        ).select_related(
+            "order",
+            "order_item__product"
+        ).order_by("-created_at")
+
+        serializer = ReturnRequestSerializer(
+            requests,
+            many=True
+        )
+
+        return Response(serializer.data)
+
+    def post(self, request):
+        serializer = ReturnRequestSerializer(
+            data=request.data
+        )
+
+        serializer.is_valid(raise_exception=True)
+
+        order_item = serializer.validated_data["order_item"]
+        order = order_item.order
+
+        # Verify order ownership
+        if order.customer_email.lower() != request.user.email.lower():
+            return Response(
+                {"error": "You are not authorized to request a return for this order."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        # Save request
+        return_request = serializer.save(
+            order=order,
+            customer=request.user
+        )
+
+        return Response(
+            {
+                "message": "Return/Exchange request submitted successfully.",
+                "data": ReturnRequestSerializer(return_request).data
+            },
+            status=status.HTTP_201_CREATED
+        )
+
+
+class StaffReturnRequestListView(APIView):
+    permission_classes = [IsStaffOrSuperAdmin]
+
+    def get(self, request):
+        # Staff must have view_order permission
+        if not request.user.is_superuser and not request.user.has_perm("apiApp.view_order"):
+            return Response(
+                {"error": "You do not have permission to view return requests."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        requests = ReturnRequest.objects.select_related(
+            "order",
+            "order_item__product",
+            "customer",
+            "inspected_by",
+            "processed_by"
+        ).order_by("-created_at")
+
+        serializer = ReturnRequestSerializer(
+            requests,
+            many=True
+        )
+
+        return Response(serializer.data)
+
+
+
+def has_return_team_access(user, team_name):
+    if user.is_superuser:
+        return True
+
+    return user.groups.filter(name=team_name).exists()
+
+
+def staff_can_manage_returns(user):
+    if user.is_superuser:
+        return True
+
+    return (
+        user.groups.filter(name="Staff").exists()
+        and user.has_perm("apiApp.change_order")
+    )
+
+
+def return_error(message, code=status.HTTP_400_BAD_REQUEST):
+    return Response(
+        {"error": message},
+        status=code
+    )
+
+
+def get_return_request(pk):
+    return get_object_or_404(
+        ReturnRequest.objects.select_related(
+            "order",
+            "order_item__product",
+            "customer",
+            "replacement_product",
+        ),
+        pk=pk
+    )
+
+
+
+class StaffReturnShippingView(APIView):
+    permission_classes = [IsStaffOrSuperAdmin]
+
+    def post(self, request, pk):
+        if not staff_can_manage_returns(request.user):
+            return return_error(
+                "You do not have permission.",
+                status.HTTP_403_FORBIDDEN
+            )
+
+        return_request = get_return_request(pk)
+
+        if return_request.status not in ["requested", "return_shipped"]:
+            return return_error("Invalid request status.")
+
+        courier = request.data.get("return_courier", "").strip()
+        tracking = request.data.get(
+            "return_tracking_number", ""
+        ).strip()
+
+        if not courier or not tracking:
+            return return_error(
+                "Courier and tracking number are required."
+            )
+
+        return_request.return_courier = courier
+        return_request.return_tracking_number = tracking
+        return_request.status = "return_shipped"
+
+        return_request.save(update_fields=[
+            "return_courier",
+            "return_tracking_number",
+            "status",
+            "updated_at",
+        ])
+
+        return Response({
+            "message": "Return shipping information saved.",
+            "data": ReturnRequestSerializer(return_request).data
+        })
+
+
+class StaffReturnReceiveView(APIView):
+    permission_classes = [IsStaffOrSuperAdmin]
+
+    def post(self, request, pk):
+        if not staff_can_manage_returns(request.user):
+            return return_error(
+                "You do not have permission.",
+                status.HTTP_403_FORBIDDEN
+            )
+
+        return_request = get_return_request(pk)
+
+        if return_request.status not in [
+            "requested",
+            "return_shipped"
+        ]:
+            return return_error("This request cannot be marked as received.")
+
+        return_request.status = "received"
+        return_request.save(update_fields=[
+            "status",
+            "updated_at",
+        ])
+
+        return Response({
+            "message": "Returned parcel received successfully.",
+            "data": ReturnRequestSerializer(return_request).data
+        })
+
+
+class StaffReturnInspectionView(APIView):
+    permission_classes = [IsStaffOrSuperAdmin]
+
+    def post(self, request, pk):
+        if not staff_can_manage_returns(request.user):
+            return return_error(
+                "You do not have permission.",
+                status.HTTP_403_FORBIDDEN
+            )
+
+        return_request = get_return_request(pk)
+
+        if return_request.status not in [
+            "received",
+            "inspecting"
+        ]:
+            return return_error(
+                "Parcel must be received before inspection."
+            )
+
+        notes = request.data.get("inspection_notes", "").strip()
+
+        if not notes:
+            return return_error("Inspection notes are required.")
+
+        return_request.status = "inspecting"
+        return_request.inspection_notes = notes
+        return_request.inspected_by = request.user
+        return_request.inspected_at = timezone.now()
+
+        return_request.save(update_fields=[
+            "status",
+            "inspection_notes",
+            "inspected_by",
+            "inspected_at",
+            "updated_at",
+        ])
+
+        return Response({
+            "message": "Inspection information saved.",
+            "data": ReturnRequestSerializer(return_request).data
+        })
+
+
+class StaffReturnDecisionView(APIView):
+    permission_classes = [IsStaffOrSuperAdmin]
+
+    def post(self, request, pk):
+        if not staff_can_manage_returns(request.user):
+            return return_error(
+                "You do not have permission.",
+                status.HTTP_403_FORBIDDEN
+            )
+
+        return_request = get_return_request(pk)
+
+        if return_request.status != "inspecting":
+            return return_error(
+                "Complete inspection before making a decision."
+            )
+
+        decision = request.data.get("decision", "").lower().strip()
+
+        if decision not in ["approved", "rejected"]:
+            return return_error(
+                "Decision must be approved or rejected."
+            )
+
+        if decision == "rejected":
+            reason = request.data.get(
+                "rejection_reason", ""
+            ).strip()
+
+            if not reason:
+                return return_error(
+                    "Rejection reason is required."
+                )
+
+            return_request.rejection_reason = reason
+
+        return_request.status = decision
+        return_request.inspected_by = request.user
+
+        if not return_request.inspected_at:
+            return_request.inspected_at = timezone.now()
+
+        return_request.save(update_fields=[
+            "status",
+            "rejection_reason",
+            "inspected_by",
+            "inspected_at",
+            "updated_at",
+        ])
+
+        return Response({
+            "message": (
+                "Return request approved."
+                if decision == "approved"
+                else "Return request rejected."
+            ),
+            "data": ReturnRequestSerializer(return_request).data
+        })
+
+
+
+class RefundRequestListView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if not has_return_team_access(request.user, "Refund Team"):
+            return return_error(
+                "Refund Team access required.",
+                status.HTTP_403_FORBIDDEN
+            )
+
+        requests = ReturnRequest.objects.filter(
+            request_type="refund",
+            status__in=["approved", "processing", "completed"]
+        ).select_related(
+            "order",
+            "order_item__product",
+            "customer"
+        ).order_by("-created_at")
+
+        return Response(
+            ReturnRequestSerializer(requests, many=True).data
+        )
+
+
+class RefundProcessView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        if not has_return_team_access(request.user, "Refund Team"):
+            return return_error(
+                "Refund Team access required.",
+                status.HTTP_403_FORBIDDEN
+            )
+
+        with transaction.atomic():
+            return_request = get_object_or_404(
+                ReturnRequest.objects.select_for_update(),
+                pk=pk
+            )
+
+            if return_request.request_type != "refund":
+                return return_error("This is not a refund request.")
+
+            if return_request.status != "approved":
+                return return_error(
+                    "Only approved refund requests can be processed."
+                )
+
+            try:
+                refund_amount = Decimal(
+                    str(request.data.get("refund_amount", ""))
+                )
+            except Exception:
+                return return_error("Invalid refund amount.")
+
+            maximum_amount = (
+                return_request.order_item.product.price
+                * return_request.quantity
+            )
+
+            if refund_amount <= 0 or refund_amount > maximum_amount:
+                return return_error("Invalid refund amount.")
+
+            refund_method = request.data.get(
+                "refund_method", ""
+            )
+
+            allowed_methods = [
+                choice[0]
+                for choice in ReturnRequest.REFUND_METHOD_CHOICES
+            ]
+
+            if refund_method not in allowed_methods:
+                return return_error("Invalid refund method.")
+
+            return_request.refund_amount = refund_amount
+            return_request.refund_method = refund_method
+            return_request.status = "processing"
+            return_request.processed_by = request.user
+
+            return_request.save(update_fields=[
+                "refund_amount",
+                "refund_method",
+                "status",
+                "processed_by",
+                "updated_at",
+            ])
+
+        return Response({
+            "message": "Refund processing started.",
+            "data": ReturnRequestSerializer(return_request).data
+        })
+
+
+class RefundCompleteView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        if not has_return_team_access(request.user, "Refund Team"):
+            return return_error(
+                "Refund Team access required.",
+                status.HTTP_403_FORBIDDEN
+            )
+
+        with transaction.atomic():
+            return_request = get_object_or_404(
+                ReturnRequest.objects.select_for_update(),
+                pk=pk
+            )
+
+            if return_request.request_type != "refund":
+                return return_error("This is not a refund request.")
+
+            if return_request.status != "processing":
+                return return_error(
+                    "Refund must be processing before completion."
+                )
+
+            reference = request.data.get(
+                "refund_reference", ""
+            ).strip()
+
+            if return_request.refund_method != "cash" and not reference:
+                return return_error(
+                    "Refund transaction reference is required."
+                )
+
+            return_request.refund_reference = reference
+            return_request.status = "completed"
+            return_request.completed_at = timezone.now()
+            return_request.processed_by = request.user
+
+            return_request.save(update_fields=[
+                "refund_reference",
+                "status",
+                "completed_at",
+                "processed_by",
+                "updated_at",
+            ])
+
+        return Response({
+            "message": "Refund marked as completed.",
+            "data": ReturnRequestSerializer(return_request).data
+        })
+
+
+class ExchangeRequestListView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if not has_return_team_access(request.user, "Exchange Team"):
+            return return_error(
+                "Exchange Team access required.",
+                status.HTTP_403_FORBIDDEN
+            )
+
+        requests = ReturnRequest.objects.filter(
+            request_type="exchange",
+            status__in=["approved", "processing", "completed"]
+        ).select_related(
+            "order",
+            "order_item__product",
+            "customer",
+            "replacement_product"
+        ).order_by("-created_at")
+
+        return Response(
+            ReturnRequestSerializer(requests, many=True).data
+        )
+
+
+class ExchangeProcessView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        if not has_return_team_access(request.user, "Exchange Team"):
+            return return_error(
+                "Exchange Team access required.",
+                status.HTTP_403_FORBIDDEN
+            )
+
+        replacement_product_id = request.data.get(
+            "replacement_product"
+        )
+
+        if not replacement_product_id:
+            return return_error(
+                "Replacement product is required."
+            )
+
+        with transaction.atomic():
+            return_request = get_object_or_404(
+                ReturnRequest.objects.select_for_update(),
+                pk=pk
+            )
+
+            if return_request.request_type != "exchange":
+                return return_error("This is not an exchange request.")
+
+            if return_request.status != "approved":
+                return return_error(
+                    "Only approved exchange requests can be processed."
+                )
+
+            replacement_product = get_object_or_404(
+                Product.objects.select_for_update(),
+                pk=replacement_product_id
+            )
+
+            if replacement_product.stock < return_request.quantity:
+                return return_error(
+                    "Not enough replacement product stock."
+                )
+
+            return_request.replacement_product = replacement_product
+            return_request.status = "processing"
+            return_request.processed_by = request.user
+
+            return_request.save(update_fields=[
+                "replacement_product",
+                "status",
+                "processed_by",
+                "updated_at",
+            ])
+
+        return Response({
+            "message": "Exchange processing started.",
+            "data": ReturnRequestSerializer(return_request).data
+        })
+
+
+class ExchangeCompleteView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        if not has_return_team_access(request.user, "Exchange Team"):
+            return return_error(
+                "Exchange Team access required.",
+                status.HTTP_403_FORBIDDEN
+            )
+
+        courier = request.data.get(
+            "replacement_courier", ""
+        ).strip()
+
+        tracking = request.data.get(
+            "replacement_tracking_number", ""
+        ).strip()
+
+        if not courier or not tracking:
+            return return_error(
+                "Replacement courier and tracking number are required."
+            )
+
+        with transaction.atomic():
+            return_request = get_object_or_404(
+                ReturnRequest.objects.select_for_update(),
+                pk=pk
+            )
+
+            if return_request.request_type != "exchange":
+                return return_error("This is not an exchange request.")
+
+            if return_request.status != "processing":
+                return return_error(
+                    "Exchange must be processing before completion."
+                )
+
+            if not return_request.replacement_product:
+                return return_error(
+                    "Replacement product has not been selected."
+                )
+
+            replacement_product = Product.objects.select_for_update().get(
+                pk=return_request.replacement_product_id
+            )
+
+            if replacement_product.stock < return_request.quantity:
+                return return_error(
+                    "Replacement product stock is no longer sufficient."
+                )
+
+            # Deduct replacement stock when shipment is completed
+            replacement_product.stock -= return_request.quantity
+            replacement_product.save(update_fields=["stock"])
+
+            return_request.replacement_courier = courier
+            return_request.replacement_tracking_number = tracking
+            return_request.status = "completed"
+            return_request.completed_at = timezone.now()
+            return_request.processed_by = request.user
+
+            return_request.save(update_fields=[
+                "replacement_courier",
+                "replacement_tracking_number",
+                "status",
+                "completed_at",
+                "processed_by",
+                "updated_at",
+            ])
+
+        return Response({
+            "message": "Exchange completed successfully.",
+            "data": ReturnRequestSerializer(return_request).data
+        })
+
+
+class CustomerReturnCancelView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        with transaction.atomic():
+            return_request = get_object_or_404(
+                ReturnRequest.objects.select_for_update(),
+                pk=pk,
+                customer=request.user
+            )
+
+            if return_request.status != "requested":
+                return return_error(
+                    "Only newly requested returns can be cancelled."
+                )
+
+            return_request.status = "cancelled"
+            return_request.save(update_fields=[
+                "status",
+                "updated_at",
+            ])
+
+        return Response({
+            "message": "Return request cancelled successfully.",
+            "data": ReturnRequestSerializer(return_request).data
+        })
+
+
+
