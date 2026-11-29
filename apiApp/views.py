@@ -236,35 +236,76 @@ def create_checkout_session(request):
     payment_method = request.data.get("payment_method")
 
     delivery_area = request.data.get("delivery_area")
-    coupon_code = (request.data.get("coupon_code") or "").strip().upper()
+    coupon_code = (
+        request.data.get("coupon_code") or ""
+    ).strip().upper()
 
-    if not all([cart_code, email, name, phone, address, payment_method, delivery_area]):
-        return Response({"error": "Please provide all checkout details."}, status=400)
+    if not all([
+        cart_code, email, name, phone,
+        address, payment_method, delivery_area
+    ]):
+        return Response(
+            {"error": "Please provide all checkout details."},
+            status=400
+        )
 
     if payment_method not in ["cod", "stripe"]:
-        return Response({"error": "Invalid payment method."}, status=400)
+        return Response(
+            {"error": "Invalid payment method."},
+            status=400
+        )
 
     if delivery_area not in ["dhaka", "outside"]:
-        return Response({"error": "Invalid delivery area."}, status=400)
+        return Response(
+            {"error": "Invalid delivery area."},
+            status=400
+        )
 
     if len(address) > 500:
-        return Response({"error": "Address must be 500 characters or less."}, status=400)
+        return Response(
+            {"error": "Address must be 500 characters or less."},
+            status=400
+        )
 
     cart = get_object_or_404(Cart, cart_code=cart_code)
-    cartitems = cart.cartitems.select_related("product").all()
 
-    if not cartitems.exists():
-        return Response({"error": "Your cart is empty."}, status=400)
+    cartitems = list(
+        cart.cartitems.select_related("product").all()
+    )
+
+    if not cartitems:
+        return Response(
+            {"error": "Your cart is empty."},
+            status=400
+        )
+
+    # Product price snapshot
+    order_items_data = [
+        {
+            "product": item.product,
+            "quantity": item.quantity,
+            "unit_price": item.product.price,
+        }
+        for item in cartitems
+    ]
 
     subtotal = sum(
-        (item.product.price * item.quantity for item in cartitems),
+        (
+            item["unit_price"] * item["quantity"]
+            for item in order_items_data
+        ),
         Decimal("0.00")
     )
 
-    delivery = DeliveryCharge.objects.filter(area=delivery_area).first()
+    delivery = DeliveryCharge.objects.filter(
+        area=delivery_area
+    ).first()
 
     if not delivery:
-        return Response({"error": "Delivery charge is not configured."}, status=400)
+        return Response(
+            {"error": "Delivery charge is not configured."},
+            status=400
+        )
 
     delivery_charge = delivery.charge
 
@@ -273,35 +314,61 @@ def create_checkout_session(request):
 
     # Coupon validation
     if coupon_code:
-        coupon = Coupon.objects.filter(code__iexact=coupon_code).first()
+        coupon = Coupon.objects.filter(
+            code__iexact=coupon_code
+        ).first()
 
         if not coupon:
-            return Response({"error": "Invalid coupon code."}, status=400)
+            return Response(
+                {"error": "Invalid coupon code."},
+                status=400
+            )
 
         now = timezone.now()
 
         if not coupon.is_active:
-            return Response({"error": "This coupon is inactive."}, status=400)
+            return Response(
+                {"error": "This coupon is inactive."},
+                status=400
+            )
 
         if coupon.valid_from > now:
-            return Response({"error": "This coupon is not active yet."}, status=400)
+            return Response(
+                {"error": "This coupon is not active yet."},
+                status=400
+            )
 
         if coupon.valid_until and coupon.valid_until < now:
-            return Response({"error": "This coupon has expired."}, status=400)
+            return Response(
+                {"error": "This coupon has expired."},
+                status=400
+            )
 
-        if coupon.usage_limit is not None and coupon.used_count >= coupon.usage_limit:
-            return Response({"error": "Coupon usage limit reached."}, status=400)
+        if (
+            coupon.usage_limit is not None
+            and coupon.used_count >= coupon.usage_limit
+        ):
+            return Response(
+                {"error": "Coupon usage limit reached."},
+                status=400
+            )
 
         if subtotal < coupon.minimum_order_amount:
-            return Response({
-                "error": f"Minimum order amount is ৳{coupon.minimum_order_amount}."
-            }, status=400)
+            return Response(
+                {
+                    "error": (
+                        f"Minimum order amount is "
+                        f"৳{coupon.minimum_order_amount}."
+                    )
+                },
+                status=400
+            )
 
-        # One-time per customer check
         if coupon_already_used(coupon, email):
-            return Response({
-                "error": "You have already used this coupon."
-            }, status=400)
+            return Response(
+                {"error": "You have already used this coupon."},
+                status=400
+            )
 
         if coupon.discount_type == "percentage":
             discount_amount = (
@@ -311,15 +378,19 @@ def create_checkout_session(request):
         elif coupon.discount_type == "fixed":
             discount_amount = coupon.discount_value
 
-        # Maximum discount applies only when configured
         if coupon.max_discount is not None:
-            discount_amount = min(discount_amount, coupon.max_discount)
+            discount_amount = min(
+                discount_amount,
+                coupon.max_discount
+            )
 
         discount_amount = min(discount_amount, subtotal)
 
-    total_amount = subtotal - discount_amount + delivery_charge
+    total_amount = (
+        subtotal - discount_amount + delivery_charge
+    )
 
-    # COD Order
+    # COD
     if payment_method == "cod":
         with transaction.atomic():
             order = Order.objects.create(
@@ -338,12 +409,11 @@ def create_checkout_session(request):
                 status="pending"
             )
 
-            for item in cartitems:
-                OrderItem.objects.create(
-                    order=order,
-                    product=item.product,
-                    quantity=item.quantity
-                )
+            create_order_items_with_discount(
+                order,
+                order_items_data,
+                discount_amount
+            )
 
             if coupon:
                 coupon.used_count += 1
@@ -353,35 +423,43 @@ def create_checkout_session(request):
 
         send_order_email(order, "created")
 
-        return Response({
-            "message": "COD order placed successfully.",
-            "order_id": order.id,
-            "tracking_id": order.tracking_id,
-            "subtotal": str(subtotal),
-            "discount_amount": str(discount_amount),
-            "delivery_charge": str(delivery_charge),
-            "total_amount": str(total_amount),
-            "delivery_area": delivery_area,
-            "coupon": coupon.code if coupon else None,
-            "status": order.status,
-            "payment_method": order.payment_method
-        }, status=201)
-
-    # Stripe Online Payment
-    try:
-        line_items = [
+        return Response(
             {
+                "message": "COD order placed successfully.",
+                "order_id": order.id,
+                "tracking_id": order.tracking_id,
+                "subtotal": str(subtotal),
+                "discount_amount": str(discount_amount),
+                "delivery_charge": str(delivery_charge),
+                "total_amount": str(total_amount),
+                "delivery_area": delivery_area,
+                "coupon": coupon.code if coupon else None,
+                "status": order.status,
+                "payment_method": order.payment_method
+            },
+            status=201
+        )
+
+    # Stripe
+    try:
+        line_items = []
+
+        for item in order_items_data:
+            line_items.append({
                 "price_data": {
                     "currency": "bdt",
                     "product_data": {
-                        "name": item.product.name,
+                        "name": item["product"].name,
+                        "metadata": {
+                            "product_id": str(item["product"].id)
+                        }
                     },
-                    "unit_amount": int(item.product.price * 100),
+                    "unit_amount": int(
+                        item["unit_price"] * 100
+                    ),
                 },
-                "quantity": item.quantity,
-            }
-            for item in cartitems
-        ]
+                "quantity": item["quantity"],
+            })
 
         shipping_options = [
             {
@@ -432,7 +510,9 @@ def create_checkout_session(request):
                 {"coupon": stripe_coupon.id}
             ]
 
-        checkout_session = stripe.checkout.Session.create(**session_data)
+        checkout_session = stripe.checkout.Session.create(
+            **session_data
+        )
 
         return Response({
             "message": "Stripe checkout session created.",
@@ -447,7 +527,7 @@ def create_checkout_session(request):
     except Exception as e:
         return Response({"error": str(e)}, status=400)
 
-
+    
 def coupon_already_used(coupon, email):
     if not coupon.one_time_per_user:
         return False
@@ -514,13 +594,19 @@ def stripe_webhook(request):
 
     if event["type"] == "checkout.session.completed":
         session = event["data"]["object"]
-        session_data = session.to_dict()
 
-        if session_data.get("payment_status") == "paid":
-            cart_code = session_data.get("metadata", {}).get("cart_code")
+        if session.get("payment_status") == "paid":
+            session_data = session.to_dict()
+            cart_code = session_data.get(
+                "metadata", {}
+            ).get("cart_code")
 
             if cart_code:
-                fulfil_checkout(session_data, cart_code)
+                try:
+                    fulfil_checkout(session_data, cart_code)
+                except Exception:
+                    # Return 500 so Stripe can retry the webhook.
+                    return HttpResponse(status=500)
 
     return HttpResponse(status=200)
 
@@ -529,7 +615,6 @@ def fulfil_checkout(session, cart_code):
     metadata = session.get("metadata", {})
     checkout_id = session["id"]
 
-    # Prevent duplicate order creation
     existing_order = Order.objects.filter(
         stripe_checkout_id=checkout_id
     ).first()
@@ -537,83 +622,209 @@ def fulfil_checkout(session, cart_code):
     if existing_order:
         return existing_order
 
-    cart = Cart.objects.filter(cart_code=cart_code).first()
+    # Fetch the actual purchased line items from Stripe.
+    stripe_line_items = stripe.checkout.Session.list_line_items(
+        checkout_id,
+        limit=100,
+        expand=["data.price.product"]
+    )
 
-    if not cart:
-        return None
+    order_items_data = []
 
-    with transaction.atomic():
+    for line in stripe_line_items.data:
+        stripe_product = line.price.product
 
-        # Check again inside transaction
-        order = Order.objects.filter(
+        if isinstance(stripe_product, str):
+            stripe_product = stripe.Product.retrieve(
+                stripe_product
+            )
+
+        product_id = stripe_product.metadata.get("product_id")
+
+        if not product_id:
+            raise ValueError(
+                "Product ID missing from Stripe product metadata."
+            )
+
+        product = Product.objects.filter(
+            pk=int(product_id)
+        ).first()
+
+        if not product:
+            raise ValueError(
+                f"Product {product_id} does not exist."
+            )
+
+        if line.price.unit_amount is None:
+            raise ValueError("Stripe unit price is missing.")
+
+        unit_price = (
+            Decimal(str(line.price.unit_amount))
+            / Decimal("100")
+        )
+
+        order_items_data.append({
+            "product": product,
+            "quantity": line.quantity,
+            "unit_price": unit_price,
+        })
+
+    if not order_items_data:
+        raise ValueError("Stripe checkout contains no products.")
+
+    cart = Cart.objects.filter(
+        cart_code=cart_code
+    ).first()
+
+    coupon_id = metadata.get("coupon_id")
+
+    try:
+        with transaction.atomic():
+
+            coupon = None
+
+            if coupon_id:
+                coupon = Coupon.objects.select_for_update().filter(
+                    id=coupon_id
+                ).first()
+
+            order = Order.objects.create(
+                stripe_checkout_id=checkout_id,
+                amount=(
+                    Decimal(str(session["amount_total"]))
+                    / Decimal("100")
+                ),
+                subtotal=Decimal(
+                    metadata.get("subtotal", "0.00")
+                ),
+                discount_amount=Decimal(
+                    metadata.get("discount_amount", "0.00")
+                ),
+                delivery_charge=Decimal(
+                    metadata.get("delivery_charge", "0.00")
+                ),
+                delivery_area=metadata.get(
+                    "delivery_area", "dhaka"
+                ),
+                coupon=coupon,
+                currency=session.get("currency", "bdt").lower(),
+                customer_name=metadata.get("customer_name", ""),
+                customer_email=metadata.get("customer_email", ""),
+                customer_phone=metadata.get("customer_phone", ""),
+                shipping_address=metadata.get("shipping_address", ""),
+                payment_method="stripe",
+                status="processing",
+            )
+
+            create_order_items_with_discount(
+                order,
+                order_items_data,
+                Decimal(
+                    metadata.get("discount_amount", "0.00")
+                )
+            )
+
+            if coupon:
+                coupon.used_count += 1
+                coupon.save(update_fields=["used_count"])
+
+            # Clear cart only if its contents still match
+            # the purchased Stripe line items.
+            if cart:
+                current_items = list(
+                    cart.cartitems.values_list(
+                        "product_id", "quantity"
+                    )
+                )
+
+                purchased_items = sorted(
+                    (
+                        item["product"].id,
+                        item["quantity"]
+                    )
+                    for item in order_items_data
+                )
+
+                if sorted(current_items) == purchased_items:
+                    cart.cartitems.all().delete()
+
+    except IntegrityError:
+        # A concurrent duplicate webhook may have created the order.
+        existing_order = Order.objects.filter(
             stripe_checkout_id=checkout_id
         ).first()
 
-        if order:
-            return order
+        if existing_order:
+            return existing_order
 
-        coupon = None
-        coupon_id = metadata.get("coupon_id")
-
-        if coupon_id:
-            coupon = Coupon.objects.select_for_update().filter(
-                id=coupon_id
-            ).first()
-
-        # Create Order
-        order = Order.objects.create(
-            stripe_checkout_id=checkout_id,
-
-            amount=(
-                Decimal(str(session["amount_total"])) / Decimal("100")
-            ),
-
-            subtotal=Decimal(
-                metadata.get("subtotal", "0.00")
-            ),
-
-            discount_amount=Decimal(
-                metadata.get("discount_amount", "0.00")
-            ),
-
-            delivery_charge=Decimal(
-                metadata.get("delivery_charge", "0.00")
-            ),
-
-            delivery_area=metadata.get("delivery_area", "dhaka"),
-
-            coupon=coupon,
-
-            currency=session.get("currency", "bdt").lower(),
-
-            customer_name=metadata.get("customer_name", ""),
-            customer_email=metadata.get("customer_email", ""),
-            customer_phone=metadata.get("customer_phone", ""),
-            shipping_address=metadata.get("shipping_address", ""),
-
-            payment_method="stripe",
-            status="processing",
-        )
-
-        # Create Order Items
-        for item in cart.cartitems.select_related("product").all():
-            OrderItem.objects.create(
-                order=order,
-                product=item.product,
-                quantity=item.quantity
-            )
-
-        # Increase coupon usage only after successful payment
-        if coupon:
-            coupon.used_count += 1
-            coupon.save(update_fields=["used_count"])
-
-        # Clear cart
-        cart.cartitems.all().delete()
+        raise
 
     send_order_email(order, "created")
 
     return order
+
+
+
+def create_order_items_with_discount(order, items, total_discount):
+    """
+    items format:
+    [
+        {
+            "product": Product object,
+            "quantity": int,
+            "unit_price": Decimal
+        }
+    ]
+    """
+
+    total_discount = Decimal(str(total_discount))
+
+    total_subtotal = sum(
+        (
+            item["unit_price"] * item["quantity"]
+            for item in items
+        ),
+        Decimal("0.00")
+    )
+
+    if total_discount < 0 or total_discount > total_subtotal:
+        raise ValueError("Invalid discount allocation.")
+
+    remaining_discount = total_discount
+    created_items = []
+
+    for index, item in enumerate(items):
+        line_total = (
+            item["unit_price"] * item["quantity"]
+        )
+
+        if index == len(items) - 1:
+            item_discount = remaining_discount
+        elif total_subtotal > 0:
+            item_discount = (
+                total_discount * line_total / total_subtotal
+            ).quantize(Decimal("0.01"))
+
+            item_discount = min(
+                item_discount,
+                remaining_discount
+            )
+        else:
+            item_discount = Decimal("0.00")
+
+        remaining_discount -= item_discount
+
+        created_items.append(
+            OrderItem.objects.create(
+                order=order,
+                product=item["product"],
+                quantity=item["quantity"],
+                unit_price=item["unit_price"],
+                discount_amount=item_discount
+            )
+        )
+
+    return created_items
 
 
 class RegisterView(APIView):
@@ -2022,7 +2233,6 @@ class CustomerReturnRequestView(APIView):
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
     def get(self, request):
-        # Customer can only see their own requests
         requests = ReturnRequest.objects.filter(
             customer=request.user
         ).select_related(
@@ -2044,26 +2254,79 @@ class CustomerReturnRequestView(APIView):
 
         serializer.is_valid(raise_exception=True)
 
-        order_item = serializer.validated_data["order_item"]
-        order = order_item.order
+        order_item_id = serializer.validated_data[
+            "order_item"
+        ].id
 
-        # Verify order ownership
-        if order.customer_email.lower() != request.user.email.lower():
-            return Response(
-                {"error": "You are not authorized to request a return for this order."},
-                status=status.HTTP_403_FORBIDDEN
+        quantity = serializer.validated_data["quantity"]
+
+        with transaction.atomic():
+            order_item = get_object_or_404(
+                OrderItem.objects.select_for_update().select_related(
+                    "order"
+                ),
+                pk=order_item_id
             )
 
-        # Save request
-        return_request = serializer.save(
-            order=order,
-            customer=request.user
-        )
+            order = order_item.order
+
+            if (
+                order.customer_email.strip().lower()
+                != request.user.email.strip().lower()
+            ):
+                return Response(
+                    {
+                        "error": (
+                            "You are not authorized to request "
+                            "a return for this order."
+                        )
+                    },
+                    status=status.HTTP_403_FORBIDDEN
+                )
+
+            if order.status != "delivered":
+                return Response(
+                    {
+                        "error": (
+                            "Only delivered orders can be returned."
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            used_quantity = ReturnRequest.objects.filter(
+                order_item=order_item
+            ).exclude(
+                status__in=["rejected", "cancelled"]
+            ).aggregate(
+                total=Sum("quantity")
+            )["total"] or 0
+
+            if used_quantity + quantity > order_item.quantity:
+                return Response(
+                    {
+                        "error": (
+                            "Return quantity exceeds the "
+                            "remaining eligible quantity."
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            return_request = serializer.save(
+                order=order,
+                order_item=order_item,
+                customer=request.user
+            )
 
         return Response(
             {
-                "message": "Return/Exchange request submitted successfully.",
-                "data": ReturnRequestSerializer(return_request).data
+                "message": (
+                    "Return/Exchange request submitted successfully."
+                ),
+                "data": ReturnRequestSerializer(
+                    return_request
+                ).data
             },
             status=status.HTTP_201_CREATED
         )
@@ -2267,7 +2530,9 @@ class StaffReturnDecisionView(APIView):
                 "Complete inspection before making a decision."
             )
 
-        decision = request.data.get("decision", "").lower().strip()
+        decision = request.data.get(
+            "decision", ""
+        ).lower().strip()
 
         if decision not in ["approved", "rejected"]:
             return return_error(
@@ -2285,6 +2550,10 @@ class StaffReturnDecisionView(APIView):
                 )
 
             return_request.rejection_reason = reason
+
+        else:
+            # Approved হলে rejection reason খালি থাকবে
+            return_request.rejection_reason = ""
 
         return_request.status = decision
         return_request.inspected_by = request.user
@@ -2309,7 +2578,7 @@ class StaffReturnDecisionView(APIView):
             "data": ReturnRequestSerializer(return_request).data
         })
 
-
+    
 
 class RefundRequestListView(APIView):
     permission_classes = [IsAuthenticated]
@@ -2339,7 +2608,9 @@ class RefundProcessView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, pk):
-        if not has_return_team_access(request.user, "Refund Team"):
+        if not has_return_team_access(
+            request.user, "Refund Team"
+        ):
             return return_error(
                 "Refund Team access required.",
                 status.HTTP_403_FORBIDDEN
@@ -2347,36 +2618,63 @@ class RefundProcessView(APIView):
 
         with transaction.atomic():
             return_request = get_object_or_404(
-                ReturnRequest.objects.select_for_update(),
+                ReturnRequest.objects.select_for_update().select_related(
+                    "order_item"
+                ),
                 pk=pk
             )
 
             if return_request.request_type != "refund":
-                return return_error("This is not a refund request.")
+                return return_error(
+                    "This is not a refund request."
+                )
 
             if return_request.status != "approved":
                 return return_error(
                     "Only approved refund requests can be processed."
                 )
 
+            order_item = return_request.order_item
+
+            if order_item.unit_price is None:
+                return return_error(
+                    "Original order price is unavailable."
+                )
+
+            gross_amount = (
+                order_item.unit_price * return_request.quantity
+            )
+
+            allocated_discount = (
+                order_item.discount_amount
+                * return_request.quantity
+                / order_item.quantity
+            ).quantize(Decimal("0.01"))
+
+            maximum_amount = gross_amount - allocated_discount
+
             try:
                 refund_amount = Decimal(
                     str(request.data.get("refund_amount", ""))
+                ).quantize(Decimal("0.01"))
+
+            except (InvalidOperation, ValueError, TypeError):
+                return return_error("Invalid refund amount.")
+
+            if not refund_amount.is_finite():
+                return return_error("Invalid refund amount.")
+
+            if (
+                refund_amount <= 0
+                or refund_amount > maximum_amount
+            ):
+                return return_error(
+                    f"Maximum refundable amount is ৳{maximum_amount}."
                 )
-            except Exception:
-                return return_error("Invalid refund amount.")
-
-            maximum_amount = (
-                return_request.order_item.product.price
-                * return_request.quantity
-            )
-
-            if refund_amount <= 0 or refund_amount > maximum_amount:
-                return return_error("Invalid refund amount.")
 
             refund_method = request.data.get(
                 "refund_method", ""
-            )
+            ).strip()
 
             allowed_methods = [
                 choice[0]
@@ -2401,10 +2699,12 @@ class RefundProcessView(APIView):
 
         return Response({
             "message": "Refund processing started.",
-            "data": ReturnRequestSerializer(return_request).data
+            "data": ReturnRequestSerializer(
+                return_request
+            ).data
         })
 
-
+    
 class RefundCompleteView(APIView):
     permission_classes = [IsAuthenticated]
 
