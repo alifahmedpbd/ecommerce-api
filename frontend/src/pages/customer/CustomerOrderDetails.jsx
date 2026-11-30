@@ -1,6 +1,6 @@
 
 import { useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useNavigate } from "react-router-dom";
 import {
   ArrowLeft,
   Package,
@@ -11,6 +11,7 @@ import {
   CreditCard,
   Truck,
   LoaderCircle,
+  RotateCcw,
 } from "lucide-react";
 import api from "../../services/api";
 
@@ -28,6 +29,7 @@ const formatDate = (date) => {
 
 const CustomerOrderDetails = () => {
   const { id } = useParams();
+  const navigate = useNavigate();
 
   const [order, setOrder] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -85,8 +87,26 @@ const CustomerOrderDetails = () => {
   }
 
   const currentStep = statusSteps.indexOf(order.status);
-
   const isCancelled = ["cancelled", "failed"].includes(order.status);
+  
+  const returnDeadline = order.delivered_at
+  ? new Date(order.delivered_at).getTime() + 7 * 24 * 60 * 60 * 1000
+  : 0;
+
+const canReturn =
+  order.status === "delivered" &&
+  returnDeadline > Date.now();
+
+  const handleReturnRequest = (item) => {
+    navigate("/create-return", {
+      state: {
+        orderItemId: item.id,
+        orderId: order.id,
+        productName: item.product?.name || "Product",
+        quantity: item.quantity,
+      },
+    });
+  };
 
   return (
     <div className="min-h-screen bg-stone-50 py-8 px-4 sm:px-6">
@@ -137,11 +157,13 @@ const CustomerOrderDetails = () => {
                         : "bg-stone-200"
                     }`}
                   />
-                  <p className={`text-xs sm:text-sm capitalize ${
-                    index <= currentStep
-                      ? "text-emerald-700 font-semibold"
-                      : "text-stone-400"
-                  }`}>
+                  <p
+                    className={`text-xs sm:text-sm capitalize ${
+                      index <= currentStep
+                        ? "text-emerald-700 font-semibold"
+                        : "text-stone-400"
+                    }`}
+                  >
                     {step}
                   </p>
                 </div>
@@ -240,39 +262,54 @@ const CustomerOrderDetails = () => {
             Ordered Products
           </h2>
 
-          <div className="space-y-4">
+          <div className="space-y-5">
             {order.items?.map((item) => (
               <div
                 key={item.id}
-                className="flex items-center gap-4 border-b border-stone-100 pb-4 last:border-0 last:pb-0"
+                className="flex flex-col sm:flex-row sm:items-center gap-4 border-b border-stone-100 pb-5 last:border-0 last:pb-0"
               >
-                {item.product?.image ? (
-                  <img
-                    src={
-                      item.product.image.startsWith("http")
-                        ? item.product.image
-                        : `http://127.0.0.1:8000${item.product.image}`
-                    }
-                    alt={item.product.name}
-                    className="w-20 h-20 object-cover rounded-xl bg-stone-100"
-                  />
-                ) : (
-                  <div className="w-20 h-20 rounded-xl bg-stone-100 flex items-center justify-center">
-                    <Package className="text-stone-400" />
-                  </div>
-                )}
+                <div className="flex items-center gap-4 flex-1 min-w-0">
+                  {item.product?.image ? (
+                    <img
+                      src={
+                        item.product.image.startsWith("http")
+                          ? item.product.image
+                          : `http://127.0.0.1:8000${item.product.image}`
+                      }
+                      alt={item.product.name}
+                      className="w-20 h-20 object-cover rounded-xl bg-stone-100"
+                    />
+                  ) : (
+                    <div className="w-20 h-20 rounded-xl bg-stone-100 flex items-center justify-center">
+                      <Package className="text-stone-400" />
+                    </div>
+                  )}
 
-                <div className="flex-1 min-w-0">
-                  <h3 className="font-semibold text-neutral-900">
-                    {item.product?.name || "Product"}
-                  </h3>
-                  <p className="text-sm text-stone-500 mt-1">
-                    Quantity: {item.quantity}
-                  </p>
-                  <p className="text-sm font-semibold text-emerald-700 mt-1">
-                    {order.currency?.toUpperCase()} {item.product?.price}
-                  </p>
+                  <div className="flex-1 min-w-0">
+                    <h3 className="font-semibold text-neutral-900">
+                      {item.product?.name || "Product"}
+                    </h3>
+
+                    <p className="text-sm text-stone-500 mt-1">
+                      Quantity: {item.quantity}
+                    </p>
+
+                    <p className="text-sm font-semibold text-emerald-700 mt-1">
+                      {order.currency?.toUpperCase()} {item.unit_price ?? item.product?.price}
+                    </p>
+                  </div>
                 </div>
+
+                {canReturn && (
+                  <button
+                    type="button"
+                    onClick={() => handleReturnRequest(item)}
+                    className="inline-flex items-center justify-center gap-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-4 py-2.5 rounded-xl font-semibold text-sm transition"
+                  >
+                    <RotateCcw size={17} />
+                    Return / Exchange
+                  </button>
+                )}
               </div>
             ))}
           </div>
@@ -296,6 +333,15 @@ const CustomerOrderDetails = () => {
             </Link>
           </div>
         )}
+
+        <div className="text-center mt-6">
+          <Link
+            to="/my-returns"
+            className="text-emerald-700 hover:text-emerald-900 font-semibold underline"
+          >
+            View My Return / Exchange Requests
+          </Link>
+        </div>
 
       </div>
     </div>

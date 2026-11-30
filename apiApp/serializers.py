@@ -1,4 +1,7 @@
 
+from datetime import timedelta
+
+from django.utils import timezone
 from rest_framework import serializers
 from django.contrib.auth import get_user_model
 from django.db.models import Sum
@@ -190,6 +193,7 @@ class OrderItemSerializer(serializers.ModelSerializer):
 
 
 # Order Serializer
+
 class OrderSerializer(serializers.ModelSerializer):
     items = OrderItemSerializer(many=True, read_only=True)
 
@@ -210,11 +214,12 @@ class OrderSerializer(serializers.ModelSerializer):
             'courier',
             'courier_tracking_number',
             'created_at',
+            'delivered_at',
             'items',
         ]
 
-
 # Return Request Serializer
+
 class ReturnRequestSerializer(serializers.ModelSerializer):
     product = ProductListSerializer(
         source="order_item.product",
@@ -300,6 +305,20 @@ class ReturnRequestSerializer(serializers.ModelSerializer):
                 "Return or exchange is only available for delivered orders."
             )
 
+        # Delivery date must exist
+        if not order.delivered_at:
+            raise serializers.ValidationError(
+                "Delivery date is unavailable. Please contact customer support."
+            )
+
+        # Return / Exchange allowed within 7 days
+        return_deadline = order.delivered_at + timedelta(days=7)
+
+        if timezone.now() > return_deadline:
+            raise serializers.ValidationError(
+                "Return or exchange is only available within 7 days of delivery. Your return period has expired."
+            )
+
         # Validate quantity
         if quantity < 1:
             raise serializers.ValidationError(
@@ -326,7 +345,6 @@ class ReturnRequestSerializer(serializers.ModelSerializer):
             )
 
         return attrs
-
 
 # Admin Product Serializer
 class AdminProductSerializer(serializers.ModelSerializer):

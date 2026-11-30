@@ -34,6 +34,13 @@ import ForgotPassword from './pages/auth/ForgotPassword'
 import TrackOrder from "./pages/customer/TrackOrder";
 import CustomerOrderDetails from "./pages/customer/CustomerOrderDetails";
 
+import CustomerReturns from "./pages/customer/CustomerReturns";
+import CreateReturnRequest from "./pages/customer/CreateReturnRequest";
+import StaffReturns from "./pages/staff/StaffReturns";
+import StaffReturnDetails from "./pages/staff/StaffReturnDetails";
+import RefundManagement from "./pages/staff/RefundManagement";
+import ExchangeManagement from "./pages/staff/ExchangeManagement";
+
 function App() {
   return (
     <AuthProvider>
@@ -156,6 +163,59 @@ function App() {
   }
 />
 
+<Route
+  path="/my-returns"
+  element={
+    <RoleRoute role="customer">
+      <CustomerReturns />
+    </RoleRoute>
+  }
+/>
+
+<Route
+  path="/create-return"
+  element={
+    <RoleRoute role="customer">
+      <CreateReturnRequest />
+    </RoleRoute>
+  }
+/>
+
+<Route
+  path="/staff/returns"
+  element={
+    <RoleRoute role="staff">
+      <StaffReturns />
+    </RoleRoute>
+  }
+/>
+
+<Route
+  path="/staff/returns/:id"
+  element={
+    <RoleRoute role="staff">
+      <StaffReturnDetails />
+    </RoleRoute>
+  }
+/>
+
+<Route
+  path="/staff/refunds"
+  element={
+    <RoleRoute role="staff">
+      <RefundManagement />
+    </RoleRoute>
+  }
+/>
+
+<Route
+  path="/staff/exchanges"
+  element={
+    <RoleRoute role="staff">
+      <ExchangeManagement />
+    </RoleRoute>
+  }
+/>
 
         </Routes>
 

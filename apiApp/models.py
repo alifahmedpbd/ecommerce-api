@@ -266,12 +266,34 @@ class Order(models.Model):
     courier_tracking_number = models.CharField(max_length=100, blank=True, default="")
     status = models.CharField(max_length=50, choices=STATUS_CHOICES, default="pending")
     created_at = models.DateTimeField(auto_now_add=True)
+    delivered_at = models.DateTimeField(null=True, blank=True)
     tracking_id = models.CharField(max_length=30, unique=True, null=True, blank=True, editable=False)
     
     def __str__(self):
         return f"Order {self.id} - {self.status}"
 
     def save(self, *args, **kwargs):
+        previous_status = None
+
+        if self.pk:
+            previous_status = (
+                Order.objects.filter(pk=self.pk)
+                .values_list("status", flat=True)
+                .first()
+            )
+
+    # First time order becomes delivered
+        if (
+            self.status == "delivered"
+            and previous_status != "delivered"
+            and not self.delivered_at
+        ):
+            self.delivered_at = timezone.now()
+
+            update_fields = kwargs.get("update_fields")
+            if update_fields is not None:
+                kwargs["update_fields"] = set(update_fields) | {"delivered_at"}
+
         if not self.tracking_id:
             while True:
                 random_code = secrets.token_hex(2).upper()
@@ -282,7 +304,6 @@ class Order(models.Model):
                     break
 
         super().save(*args, **kwargs)
-
 
 class OrderComment(models.Model):
     order = models.ForeignKey(

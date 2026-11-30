@@ -9,7 +9,11 @@ import {
   Store,
   Eye,
   XCircle,
+  RotateCcw,
+  Wallet,
+  Repeat,
 } from "lucide-react";
+
 import api from "../../services/api";
 
 const menuItems = [
@@ -18,6 +22,27 @@ const menuItems = [
     icon: LayoutDashboard,
     path: "/staff",
     end: true,
+  },
+  {
+    label: "Order Management",
+    icon: ShoppingBag,
+    path: "/staff",
+    end: true,
+  },
+  {
+    label: "Return Management",
+    icon: RotateCcw,
+    path: "/staff/returns",
+  },
+  {
+    label: "Refund Management",
+    icon: Wallet,
+    path: "/staff/refunds",
+  },
+  {
+    label: "Exchange Management",
+    icon: Repeat,
+    path: "/staff/exchanges",
   },
 ];
 
@@ -36,9 +61,13 @@ export default function StaffDashboard() {
       setError("");
 
       const response = await api.get("/staff/orders/");
-      setOrders(Array.isArray(response.data) ? response.data : []);
+
+      setOrders(
+        Array.isArray(response.data) ? response.data : []
+      );
     } catch (err) {
       console.error("Orders API error:", err.response?.data || err);
+
       setError(
         err.response?.data?.error ||
         "Unable to load orders. Check staff permissions."
@@ -62,14 +91,20 @@ export default function StaffDashboard() {
       setOrders((prevOrders) =>
         prevOrders.map((order) =>
           order.id === orderId
-            ? { ...order, status: response.data.data.status }
+            ? {
+                ...order,
+                status: response.data.data.status,
+              }
             : order
         )
       );
 
-      setSuccessMessage(`Order #${orderId} updated successfully!`);
+      setSuccessMessage(
+        `Order #${orderId} updated successfully!`
+      );
     } catch (err) {
       console.error(err.response?.data || err);
+
       setError(
         err.response?.data?.error ||
         "Unable to update order status."
@@ -79,41 +114,42 @@ export default function StaffDashboard() {
     }
   };
 
-
   const cancelOrder = async (orderId) => {
-  const confirmed = window.confirm(
-    `Are you sure you want to cancel Order #${orderId}?`
-  );
-
-  if (!confirmed) return;
-
-  try {
-    setUpdatingId(orderId);
-    setError("");
-    setSuccessMessage("");
-
-    await api.patch(`/staff/orders/${orderId}/status/`, {
-      status: "cancelled",
-    });
-
-    setOrders((prevOrders) =>
-      prevOrders.map((order) =>
-        order.id === orderId
-          ? { ...order, status: "cancelled" }
-          : order
-      )
+    const confirmed = window.confirm(
+      `Are you sure you want to cancel Order #${orderId}?`
     );
 
-    setSuccessMessage(`Order #${orderId} cancelled successfully!`);
-  } catch (err) {
-    setError(
-      err.response?.data?.error || "Unable to cancel order."
-    );
-  } finally {
-    setUpdatingId(null);
-  }
-};
+    if (!confirmed) return;
 
+    try {
+      setUpdatingId(orderId);
+      setError("");
+      setSuccessMessage("");
+
+      await api.patch(`/staff/orders/${orderId}/status/`, {
+        status: "cancelled",
+      });
+
+      setOrders((prevOrders) =>
+        prevOrders.map((order) =>
+          order.id === orderId
+            ? { ...order, status: "cancelled" }
+            : order
+        )
+      );
+
+      setSuccessMessage(
+        `Order #${orderId} cancelled successfully!`
+      );
+    } catch (err) {
+      setError(
+        err.response?.data?.error ||
+        "Unable to cancel order."
+      );
+    } finally {
+      setUpdatingId(null);
+    }
+  };
 
   useEffect(() => {
     fetchOrders();
@@ -144,6 +180,7 @@ export default function StaffDashboard() {
                 <h2 className="text-2xl font-bold">
                   API<span className="text-emerald-500">Store</span>
                 </h2>
+
                 <p className="text-xs text-gray-400 mt-1">
                   Staff Panel
                 </p>
@@ -161,11 +198,11 @@ export default function StaffDashboard() {
 
               return (
                 <NavLink
-                  key={item.path}
+                  key={item.label}
                   to={item.path}
                   end={item.end}
                   className={({ isActive }) =>
-                    `flex items-center gap-3 px-4 py-3 rounded-lg text-sm font-medium transition ${
+                    `flex items-center gap-3 px-4 py-3 rounded-lg text-sm font-medium transition mb-1 ${
                       isActive
                         ? "bg-[#047857] text-white"
                         : "text-gray-300 hover:bg-white/10 hover:text-white"
@@ -177,16 +214,6 @@ export default function StaffDashboard() {
                 </NavLink>
               );
             })}
-
-            <div className="mt-2">
-              <NavLink
-                to="/staff"
-                className="flex items-center gap-3 px-4 py-3 rounded-lg text-sm font-medium text-gray-300 hover:bg-white/10 hover:text-white transition"
-              >
-                <ShoppingBag size={19} />
-                Order Management
-              </NavLink>
-            </div>
           </nav>
 
           <div className="p-5 border-t border-white/10">
@@ -206,8 +233,9 @@ export default function StaffDashboard() {
                 <h1 className="text-2xl sm:text-3xl font-bold text-[#171717]">
                   Staff Dashboard
                 </h1>
+
                 <p className="text-gray-500 mt-2 text-sm">
-                  Manage customer orders.
+                  Manage customer orders and after-sales requests.
                 </p>
               </div>
 
@@ -220,6 +248,7 @@ export default function StaffDashboard() {
                   size={17}
                   className={loading ? "animate-spin" : ""}
                 />
+
                 Refresh
               </button>
             </div>
@@ -228,11 +257,17 @@ export default function StaffDashboard() {
             <div className="bg-white rounded-xl border border-gray-100 p-5 mb-6">
               <div className="flex items-center gap-3">
                 <div className="bg-emerald-50 p-3 rounded-lg">
-                  <Package className="text-emerald-700" size={24} />
+                  <Package
+                    className="text-emerald-700"
+                    size={24}
+                  />
                 </div>
 
                 <div>
-                  <p className="text-sm text-gray-500">Total Orders</p>
+                  <p className="text-sm text-gray-500">
+                    Total Orders
+                  </p>
+
                   <h2 className="text-2xl font-bold text-[#171717]">
                     {orders.length}
                   </h2>
@@ -259,6 +294,7 @@ export default function StaffDashboard() {
                 <h2 className="font-bold text-lg text-[#171717]">
                   Recent Orders
                 </h2>
+
                 <span className="text-xs text-gray-500">
                   {orders.length} Orders
                 </span>
@@ -289,8 +325,10 @@ export default function StaffDashboard() {
 
                     <tbody>
                       {orders.map((order) => (
-                        <tr key={order.id} className="border-t border-gray-100">
-
+                        <tr
+                          key={order.id}
+                          className="border-t border-gray-100"
+                        >
                           <td className="p-4 font-semibold">
                             #{order.id}
                           </td>
@@ -300,7 +338,8 @@ export default function StaffDashboard() {
                           </td>
 
                           <td className="p-4">
-                            {order.amount} {order.currency?.toUpperCase()}
+                            {order.amount}{" "}
+                            {order.currency?.toUpperCase()}
                           </td>
 
                           <td className="p-4">
@@ -311,7 +350,10 @@ export default function StaffDashboard() {
                                 getNextStatuses(order.status).length === 0
                               }
                               onChange={(e) =>
-                                updateOrderStatus(order.id, e.target.value)
+                                updateOrderStatus(
+                                  order.id,
+                                  e.target.value
+                                )
                               }
                               className="border border-gray-200 rounded-lg px-3 py-2 text-sm bg-white outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-60"
                             >
@@ -319,11 +361,16 @@ export default function StaffDashboard() {
                                 {order.status}
                               </option>
 
-                              {getNextStatuses(order.status).map((status) => (
-                                <option key={status} value={status}>
-                                  {status}
-                                </option>
-                              ))}
+                              {getNextStatuses(order.status).map(
+                                (status) => (
+                                  <option
+                                    key={status}
+                                    value={status}
+                                  >
+                                    {status}
+                                  </option>
+                                )
+                              )}
                             </select>
 
                             {updatingId === order.id && (
@@ -335,14 +382,18 @@ export default function StaffDashboard() {
 
                           <td className="p-4 text-gray-600">
                             {order.created_at
-                              ? new Date(order.created_at).toLocaleDateString()
+                              ? new Date(
+                                  order.created_at
+                                ).toLocaleDateString()
                               : "N/A"}
                           </td>
 
-                          <td className="p-4">
+                          <td className="p-4 whitespace-nowrap">
                             <button
                               onClick={() =>
-                                navigate(`/staff/orders/${order.id}`)
+                                navigate(
+                                  `/staff/orders/${order.id}`
+                                )
                               }
                               className="inline-flex items-center gap-2 bg-[#171717] text-white px-4 py-2 rounded-lg text-xs hover:bg-[#047857] transition"
                             >
@@ -350,19 +401,21 @@ export default function StaffDashboard() {
                               View
                             </button>
 
-                              {order.status === "pending" && (
-  <button
-    onClick={() => cancelOrder(order.id)}
-    disabled={updatingId === order.id}
-    className="inline-flex items-center gap-2 bg-red-50 text-red-600 px-3 py-2 rounded-lg text-xs hover:bg-red-100 transition ml-2 disabled:opacity-50"
-  >
-    <XCircle size={15} />
-    Cancel
-  </button>
-)}
-
+                            {order.status === "pending" && (
+                              <button
+                                onClick={() =>
+                                  cancelOrder(order.id)
+                                }
+                                disabled={
+                                  updatingId === order.id
+                                }
+                                className="inline-flex items-center gap-2 bg-red-50 text-red-600 px-3 py-2 rounded-lg text-xs hover:bg-red-100 transition ml-2 disabled:opacity-50"
+                              >
+                                <XCircle size={15} />
+                                Cancel
+                              </button>
+                            )}
                           </td>
-
                         </tr>
                       ))}
                     </tbody>
