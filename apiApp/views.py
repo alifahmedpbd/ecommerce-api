@@ -58,6 +58,10 @@ from .models import PendingRegistration, PasswordResetOTP
 stripe.api_key = settings.STRIPE_SECRET_KEY
 User = get_user_model()
 
+import logging
+
+logger = logging.getLogger(__name__)
+
 # Create your views here.
 
 @api_view(['GET'])
@@ -392,34 +396,47 @@ def create_checkout_session(request):
 
     # COD
     if payment_method == "cod":
-        with transaction.atomic():
-            order = Order.objects.create(
-                amount=total_amount,
-                subtotal=subtotal,
-                discount_amount=discount_amount,
-                delivery_charge=delivery_charge,
-                delivery_area=delivery_area,
-                coupon=coupon,
-                currency="bdt",
-                customer_name=name,
-                customer_email=email,
-                customer_phone=phone,
-                shipping_address=address,
-                payment_method="cod",
-                status="pending"
+        try:
+            with transaction.atomic():
+
+                # প্রথমে stock check এবং deduction
+                order_items_data = deduct_order_stock(
+                    order_items_data
+                )
+
+                order = Order.objects.create(
+                    amount=total_amount,
+                    subtotal=subtotal,
+                    discount_amount=discount_amount,
+                    delivery_charge=delivery_charge,
+                    delivery_area=delivery_area,
+                    coupon=coupon,
+                    currency="bdt",
+                    customer_name=name,
+                    customer_email=email,
+                    customer_phone=phone,
+                    shipping_address=address,
+                    payment_method="cod",
+                    status="pending"
+                )
+
+                create_order_items_with_discount(
+                    order,
+                    order_items_data,
+                    discount_amount
+                )
+
+                if coupon:
+                    coupon.used_count += 1
+                    coupon.save(update_fields=["used_count"])
+
+                cart.cartitems.all().delete()
+
+        except ValueError as e:
+            return Response(
+                {"error": str(e)},
+                status=400
             )
-
-            create_order_items_with_discount(
-                order,
-                order_items_data,
-                discount_amount
-            )
-
-            if coupon:
-                coupon.used_count += 1
-                coupon.save(update_fields=["used_count"])
-
-            cart.cartitems.all().delete()
 
         send_order_email(order, "created")
 
@@ -527,7 +544,60 @@ def create_checkout_session(request):
     except Exception as e:
         return Response({"error": str(e)}, status=400)
 
-    
+
+
+def deduct_order_stock(order_items_data):
+    quantities = {}
+
+    # একই product একাধিকবার থাকলে quantity যোগ করবে
+    for item in order_items_data:
+        product_id = item["product"].id
+        quantities[product_id] = (
+            quantities.get(product_id, 0) + item["quantity"]
+        )
+
+    # Database থেকে Product row lock করবে
+    products = Product.objects.select_for_update().filter(
+        id__in=quantities.keys()
+    ).order_by("id")
+
+    product_map = {
+        product.id: product
+        for product in products
+    }
+
+    # সব product পাওয়া গেছে কি না
+    for product_id, quantity in quantities.items():
+        product = product_map.get(product_id)
+
+        if not product:
+            raise ValueError(
+                f"Product {product_id} does not exist."
+            )
+
+        if product.stock < quantity:
+            raise ValueError(
+                f"Insufficient stock for {product.name}. "
+                f"Available: {product.stock}, "
+                f"Requested: {quantity}"
+            )
+
+    # Stock কমাবে
+    for product_id, quantity in quantities.items():
+        product = product_map[product_id]
+        product.stock -= quantity
+        product.save(update_fields=["stock"])
+
+    # Locked Product objects দিয়ে order items তৈরি করবে
+    return [
+        {
+            **item,
+            "product": product_map[item["product"].id]
+        }
+        for item in order_items_data
+    ]
+
+
 def coupon_already_used(coupon, email):
     if not coupon.one_time_per_user:
         return False
@@ -595,7 +665,7 @@ def stripe_webhook(request):
     if event["type"] == "checkout.session.completed":
         session = event["data"]["object"]
 
-        if session.get("payment_status") == "paid":
+        if session.payment_status == "paid":
             session_data = session.to_dict()
             cart_code = session_data.get(
                 "metadata", {}
@@ -606,6 +676,7 @@ def stripe_webhook(request):
                     fulfil_checkout(session_data, cart_code)
                 except Exception:
                     # Return 500 so Stripe can retry the webhook.
+                    logger.exception("Stripe webhook fulfil_checkout failed")
                     return HttpResponse(status=500)
 
     return HttpResponse(status=200)
@@ -635,11 +706,13 @@ def fulfil_checkout(session, cart_code):
         stripe_product = line.price.product
 
         if isinstance(stripe_product, str):
-            stripe_product = stripe.Product.retrieve(
-                stripe_product
-            )
+            stripe_product = stripe.Product.retrieve(stripe_product)
 
-        product_id = stripe_product.metadata.get("product_id")
+        if hasattr(stripe_product, "to_dict"):
+            stripe_product = stripe_product.to_dict()
+
+        product_metadata = stripe_product.get("metadata", {})
+        product_id = product_metadata.get("product_id")
 
         if not product_id:
             raise ValueError(
@@ -687,6 +760,9 @@ def fulfil_checkout(session, cart_code):
                 coupon = Coupon.objects.select_for_update().filter(
                     id=coupon_id
                 ).first()
+
+            # Deduct stock only once, inside the order transaction
+            order_items_data = deduct_order_stock(order_items_data)
 
             order = Order.objects.create(
                 stripe_checkout_id=checkout_id,
@@ -2717,12 +2793,15 @@ class RefundCompleteView(APIView):
 
         with transaction.atomic():
             return_request = get_object_or_404(
-                ReturnRequest.objects.select_for_update(),
+                ReturnRequest.objects.select_for_update()
+                .select_related("order_item__product"),
                 pk=pk
             )
 
             if return_request.request_type != "refund":
-                return return_error("This is not a refund request.")
+                return return_error(
+                    "This is not a refund request."
+                )
 
             if return_request.status != "processing":
                 return return_error(
@@ -2733,10 +2812,24 @@ class RefundCompleteView(APIView):
                 "refund_reference", ""
             ).strip()
 
-            if return_request.refund_method != "cash" and not reference:
+            if (
+                return_request.refund_method != "cash"
+                and not reference
+            ):
                 return return_error(
                     "Refund transaction reference is required."
                 )
+
+            # Restore stock only once
+            if not return_request.stock_restored:
+                product = Product.objects.select_for_update().get(
+                    pk=return_request.order_item.product_id
+                )
+
+                product.stock += return_request.quantity
+                product.save(update_fields=["stock"])
+
+                return_request.stock_restored = True
 
             return_request.refund_reference = reference
             return_request.status = "completed"
@@ -2748,13 +2841,15 @@ class RefundCompleteView(APIView):
                 "status",
                 "completed_at",
                 "processed_by",
+                "stock_restored",
                 "updated_at",
             ])
 
         return Response({
-            "message": "Refund marked as completed.",
+            "message": "Refund completed and product stock restored.",
             "data": ReturnRequestSerializer(return_request).data
         })
+
 
 
 class ExchangeRequestListView(APIView):
@@ -2808,7 +2903,9 @@ class ExchangeProcessView(APIView):
             )
 
             if return_request.request_type != "exchange":
-                return return_error("This is not an exchange request.")
+                return return_error(
+                    "This is not an exchange request."
+                )
 
             if return_request.status != "approved":
                 return return_error(
@@ -2867,33 +2964,49 @@ class ExchangeCompleteView(APIView):
 
         with transaction.atomic():
             return_request = get_object_or_404(
-                ReturnRequest.objects.select_for_update(),
+                ReturnRequest.objects.select_for_update()
+                .select_related("order_item__product"),
                 pk=pk
             )
 
             if return_request.request_type != "exchange":
-                return return_error("This is not an exchange request.")
+                return return_error(
+                    "This is not an exchange request."
+                )
 
             if return_request.status != "processing":
                 return return_error(
                     "Exchange must be processing before completion."
                 )
 
-            if not return_request.replacement_product:
+            if not return_request.replacement_product_id:
                 return return_error(
                     "Replacement product has not been selected."
                 )
 
+            # Lock replacement product
             replacement_product = Product.objects.select_for_update().get(
                 pk=return_request.replacement_product_id
             )
 
+            # Check replacement stock
             if replacement_product.stock < return_request.quantity:
                 return return_error(
                     "Replacement product stock is no longer sufficient."
                 )
 
-            # Deduct replacement stock when shipment is completed
+            # Restore returned product stock only once
+            if not return_request.stock_restored:
+                returned_product = Product.objects.select_for_update().get(
+                    pk=return_request.order_item.product_id
+                )
+
+                returned_product.stock += return_request.quantity
+                returned_product.save(update_fields=["stock"])
+
+                return_request.stock_restored = True
+
+            # Deduct replacement product stock
             replacement_product.stock -= return_request.quantity
             replacement_product.save(update_fields=["stock"])
 
@@ -2909,14 +3022,14 @@ class ExchangeCompleteView(APIView):
                 "status",
                 "completed_at",
                 "processed_by",
+                "stock_restored",
                 "updated_at",
             ])
 
         return Response({
-            "message": "Exchange completed successfully.",
+            "message": "Exchange completed and stock updated successfully.",
             "data": ReturnRequestSerializer(return_request).data
         })
-
 
 class CustomerReturnCancelView(APIView):
     permission_classes = [IsAuthenticated]

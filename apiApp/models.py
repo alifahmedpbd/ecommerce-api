@@ -485,7 +485,7 @@ class ReturnRequest(models.Model):
         blank=True,
         related_name="processed_returns"
     )
-
+    stock_restored = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     completed_at = models.DateTimeField(null=True, blank=True)
